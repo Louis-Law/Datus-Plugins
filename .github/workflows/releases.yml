@@ -47,9 +47,17 @@ jobs:
       - name: Validate distribution and version
         id: metadata
         run: python scripts/release_metadata.py "$RELEASE_TAG" --root release-source >> "$GITHUB_OUTPUT"
+      - name: Check out pinned Datus without benchmark submodules
+        uses: actions/checkout@v4
+        with:
+          repository: Datus-ai/Datus-agent
+          ref: ${{ env.DATUS_AGENT_REF }}
+          path: plugin-build/datus-agent-source
+          submodules: false
+          persist-credentials: false
       - name: Install pinned Datus pack command
         run: |
-          uv tool install --python 3.12 --with pip --from "git+https://github.com/Datus-ai/Datus-agent.git@$DATUS_AGENT_REF" datus-agent
+          uv tool install --python 3.12 --with pip --from ./plugin-build/datus-agent-source datus-agent
           uv tool dir --bin >> "$GITHUB_PATH"
       - name: Pack final plugin ZIP using the existing script
         env:

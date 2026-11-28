@@ -67,6 +67,7 @@ done < <(
         -o -path "$repo_root/.codex" \
         -o -path "$repo_root/.datus-e2e" \
         -o -path "$repo_root/.venv" \
+        -o -path "$repo_root/plugin-build" \
         -o -path "$output_dir" \
         -o -name build \
         -o -name dist \) -prune \
