@@ -192,37 +192,56 @@ Distributions are tagged and released independently as
 `datus-s3-plugin/v0.1.0`. Bumping `datus-aws-common` may require dependent
 plugins to widen their version constraint.
 
-The **Releases** GitHub Actions workflow runs when a tag matching this convention
-is pushed. It validates the tag against the distribution's `pyproject.toml`,
-builds a wheel and source distribution with `uv build`, and publishes them with
-`SHA256SUMS` to both GitHub Release assets and the repository's **`dists` branch**:
+The final upload artifact is a **Datus plugin ZIP**, produced by the existing
+`datus plugin pack` command. This is the file to upload through **datus-saas**;
+the workflow does not upload to SaaS automatically.
+
+Build all plugins locally, or select one distribution:
+
+```bash
+./pack-all-plugins.sh
+./pack-all-plugins.sh --plugin datus-tableau-plugin
+```
+
+The script writes versioned bundles under
+`dist/<distribution>/<version>/<distribution>-<version>.zip`. The default pack
+mode includes the plugin wheel and Datus bundle manifest; dependencies resolve
+at installation time. `--with-deps` remains an optional local flag for offline
+bundles. `--output-dir` overrides `dist`, and `--source-root` packs an immutable
+checkout with the current tooling.
+
+The **Releases** workflow runs when a plugin tag is pushed. It validates the
+version, checks out that exact tag separately from current tooling, and invokes
+`pack-all-plugins.sh --plugin <distribution>`. Datus itself is pinned to a source
+commit in the workflow. The final ZIP and `SHA256SUMS` are uploaded to GitHub
+Release assets and archived on the existing **`dists` branch**:
 
 ```text
 <distribution>/<version>/
-  <distribution_with_underscores>-<version>-py3-none-any.whl
-  <distribution_with_underscores>-<version>.tar.gz
+  <distribution>-<version>.zip
   SHA256SUMS
   SOURCE_COMMIT
 ```
 
-For example, after merging the version bump and release workflow:
+For example, after merging the version bump:
 
 ```bash
-git tag datus-airflow-plugin/v0.4.1
-git push origin datus-airflow-plugin/v0.4.1
+git tag datus-tableau-plugin/v0.1.7
+git push origin datus-tableau-plugin/v0.1.7
 ```
 
-You can also run **Actions → Releases → Run workflow** with an existing tag.
-The tag must contain the release workflow and scripts. Versions in `dists` are
-immutable: reruns check the source commit and stored checksums, then reuse those
-packages for Release uploads. A source change requires a new version and tag.
-The workflow uses `GITHUB_TOKEN` with `contents: write`; repository rules must
-allow it to push to `dists` and create releases. It does not publish to PyPI.
+To backfill a ZIP for an existing tag, use **Actions → Releases → Run workflow**
+on the default branch and enter the existing tag. This uses the latest packing
+workflow with the original tagged plugin source, so old tags need not be moved.
+Older wheel/source archives remain intact when their missing ZIP is added.
+Once a ZIP is archived, reruns validate the stored source commit and checksums
+and reuse the same ZIP bytes. Changed plugin source requires a new version.
 
-Shared distributions (`datus-aws-common`, `datus-gcp-common`, and
-`datus-azure-common`) use the same process. Wheels do not bundle dependencies;
-publish the shared packages separately and make them available when installing
-dependent plugins.
+Download the versioned ZIP from GitHub Release or the `dists` branch, then
+upload that file in datus-saas. The workflow requires `GITHUB_TOKEN` with
+`contents: write` to archive the ZIP and create/update a release. It does not
+publish to PyPI. Shared libraries such as `datus-aws-common` do not register a
+plugin entry point and are not standalone SaaS upload bundles.
 
 ### Versioning & maturity
 

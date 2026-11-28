@@ -7,14 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing release tag, e.g. datus-airflow-plugin/v0.4.1'
+        description: 'Existing plugin tag, e.g. datus-tableau-plugin/v0.1.7'
         required: true
         type: string
 
 permissions:
   contents: write
 
-# Serialize writes to the shared dists branch, including different plugins.
 concurrency:
   group: plugin-releases-dists
   cancel-in-progress: false
@@ -22,47 +21,51 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
+      # Use the same official pack implementation as datus plugin pack.
+      DATUS_AGENT_REF: 041c18d7633e3b4310afb7f481658f5892eb803c
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@v6
-
-      - name: Check out the exact release tag
+      - name: Validate release tag syntax
         shell: bash
         run: |
-          set -euo pipefail
-          # Reject refs and shell metacharacters before using the input in git.
           [[ "$RELEASE_TAG" =~ ^datus-[a-z0-9-]+/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          git fetch origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
-          git checkout --detach "refs/tags/$RELEASE_TAG"
-
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          path: release-source
+          persist-credentials: false
       - name: Validate distribution and version
         id: metadata
-        run: python scripts/release_metadata.py "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-
-      - name: Build wheel and source distribution
+        run: python scripts/release_metadata.py "$RELEASE_TAG" --root release-source >> "$GITHUB_OUTPUT"
+      - name: Install pinned Datus pack command
+        run: |
+          uv tool install --python 3.12 --with pip --from "git+https://github.com/Datus-ai/Datus-agent.git@$DATUS_AGENT_REF" datus-agent
+          uv tool dir --bin >> "$GITHUB_PATH"
+      - name: Pack final plugin ZIP using the existing script
         env:
           DISTRIBUTION: ${{ steps.metadata.outputs.distribution }}
-        run: uv build --package "$DISTRIBUTION" --out-dir dist --no-create-gitignore
-
-      - name: Generate checksums
-        working-directory: dist
-        run: sha256sum *.whl *.tar.gz > SHA256SUMS
-
-      - name: Save packages to dists branch
+        run: ./pack-all-plugins.sh --plugin "$DISTRIBUTION" --source-root release-source --output-dir "$RUNNER_TEMP/plugin-dist"
+      - name: Archive versioned ZIP on dists branch
         env:
           DISTRIBUTION: ${{ steps.metadata.outputs.distribution }}
           VERSION: ${{ steps.metadata.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          source_sha=$(git rev-parse HEAD)
+          source_sha=$(git -C release-source rev-parse HEAD)
+          zip_name="$DISTRIBUTION-$VERSION.zip"
+          packed="$RUNNER_TEMP/plugin-dist/$DISTRIBUTION/$VERSION/$zip_name"
+          test -s "$packed"
           remote_branch=$(git ls-remote --heads origin refs/heads/dists)
           if [[ -n "$remote_branch" ]]; then
             git fetch origin refs/heads/dists:refs/remotes/origin/dists
@@ -72,23 +75,35 @@ jobs:
             git -C "$RUNNER_TEMP/dists" switch --orphan dists
           fi
           destination="$RUNNER_TEMP/dists/$DISTRIBUTION/$VERSION"
-          # Published versions are immutable; reruns reuse the stored artifacts.
           if [[ -d "$destination" ]]; then
             test "$(cat "$destination/SOURCE_COMMIT")" = "$source_sha"
             (cd "$destination" && sha256sum --check SHA256SUMS)
-            cp "$destination/"*.whl "$destination/"*.tar.gz "$destination/SHA256SUMS" dist/
           else
             mkdir -p "$destination"
-            cp dist/* "$destination/"
             printf '%s\n' "$source_sha" > "$destination/SOURCE_COMMIT"
-            git -C "$RUNNER_TEMP/dists" config user.name 'github-actions[bot]'
-            git -C "$RUNNER_TEMP/dists" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git -C "$RUNNER_TEMP/dists" add "$DISTRIBUTION/$VERSION"
-            git -C "$RUNNER_TEMP/dists" commit -m "Release $RELEASE_TAG"
+          fi
+          # Backfill a missing ZIP alongside older wheel-only releases. Once
+          # archived, reuse the original ZIP bytes on every subsequent run.
+          if [[ ! -f "$destination/$zip_name" ]]; then
+            cp "$packed" "$destination/$zip_name"
+            (
+              cd "$destination"
+              for artifact in *; do
+                [[ "$artifact" == SOURCE_COMMIT || "$artifact" == SHA256SUMS ]] || sha256sum -- "$artifact"
+              done > "$RUNNER_TEMP/release-SHA256SUMS"
+              mv "$RUNNER_TEMP/release-SHA256SUMS" SHA256SUMS
+            )
+          fi
+          git -C "$RUNNER_TEMP/dists" config user.name 'github-actions[bot]'
+          git -C "$RUNNER_TEMP/dists" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$RUNNER_TEMP/dists" add "$DISTRIBUTION/$VERSION"
+          if ! git -C "$RUNNER_TEMP/dists" diff --cached --quiet; then
+            git -C "$RUNNER_TEMP/dists" commit -m "Archive plugin ZIP $RELEASE_TAG"
             git -C "$RUNNER_TEMP/dists" push origin HEAD:refs/heads/dists
           fi
-
-      - name: Create GitHub Release and upload packages
+          mkdir -p dist
+          cp "$destination/$zip_name" "$destination/SHA256SUMS" dist/
+      - name: Publish final ZIP for datus-saas upload
         shell: bash
         run: |
           set -euo pipefail

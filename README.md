@@ -205,6 +205,12 @@ datus plugin install src:./datus-<name>-plugin   # installs into ~/.datus/plugin
 datus plugin pack -o ./dist                       # build a distributable wheelhouse .zip
 ```
 
+To build the final ZIP for upload through datus-saas, run
+`./pack-all-plugins.sh --plugin datus-tableau-plugin` (omit `--plugin` to pack
+all plugins). Bundles are written to `dist/<distribution>/<version>/`. The
+Releases workflow archives each version's ZIP on the `dists` branch and attaches
+it to its GitHub Release; see [Releases](CONTRIBUTING.md#releases).
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workspace setup, the manifest
 reference, and the release process.
 
