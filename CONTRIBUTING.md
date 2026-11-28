@@ -192,6 +192,38 @@ Distributions are tagged and released independently as
 `datus-s3-plugin/v0.1.0`. Bumping `datus-aws-common` may require dependent
 plugins to widen their version constraint.
 
+The **Releases** GitHub Actions workflow runs when a tag matching this convention
+is pushed. It validates the tag against the distribution's `pyproject.toml`,
+builds a wheel and source distribution with `uv build`, and publishes them with
+`SHA256SUMS` to both GitHub Release assets and the repository's **`dists` branch**:
+
+```text
+<distribution>/<version>/
+  <distribution_with_underscores>-<version>-py3-none-any.whl
+  <distribution_with_underscores>-<version>.tar.gz
+  SHA256SUMS
+  SOURCE_COMMIT
+```
+
+For example, after merging the version bump and release workflow:
+
+```bash
+git tag datus-airflow-plugin/v0.4.1
+git push origin datus-airflow-plugin/v0.4.1
+```
+
+You can also run **Actions → Releases → Run workflow** with an existing tag.
+The tag must contain the release workflow and scripts. Versions in `dists` are
+immutable: reruns check the source commit and stored checksums, then reuse those
+packages for Release uploads. A source change requires a new version and tag.
+The workflow uses `GITHUB_TOKEN` with `contents: write`; repository rules must
+allow it to push to `dists` and create releases. It does not publish to PyPI.
+
+Shared distributions (`datus-aws-common`, `datus-gcp-common`, and
+`datus-azure-common`) use the same process. Wheels do not bundle dependencies;
+publish the shared packages separately and make them available when installing
+dependent plugins.
+
 ### Versioning & maturity
 
 Every distribution follows [SemVer](https://semver.org) and is versioned
