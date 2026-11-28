@@ -37,9 +37,10 @@ def resolve_release(tag: str, root: Path = ROOT) -> dict[str, str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag")
+    parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args()
     try:
-        metadata = resolve_release(args.tag)
+        metadata = resolve_release(args.tag, args.root)
     except ValueError as exc:
         parser.error(str(exc))
     for key, value in metadata.items():
