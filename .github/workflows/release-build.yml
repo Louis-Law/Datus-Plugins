@@ -1,0 +1,117 @@
+name: Build release packages
+
+on:
+  workflow_call:
+    inputs:
+      release-tag:
+        type: string
+        default: ''
+    outputs:
+      distribution:
+        value: ${{ jobs.prepare.outputs.distribution }}
+      version:
+        value: ${{ jobs.prepare.outputs.version }}
+      source-sha:
+        value: ${{ jobs.prepare.outputs.source-sha }}
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    outputs:
+      distribution: ${{ steps.metadata.outputs.distribution }}
+      version: ${{ steps.metadata.outputs.version }}
+      source-sha: ${{ steps.metadata.outputs.source-sha }}
+      plugin: ${{ steps.metadata.outputs.plugin }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release-tag && format('refs/tags/{0}', inputs.release-tag) || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - name: Install bundle tooling
+        run: python -m pip install packaging
+      - name: Test release tooling
+        run: python -m unittest tests.test_release_metadata tests.test_release_bundle
+      - name: Select and validate release
+        id: metadata
+        env:
+          RELEASE_TAG: ${{ inputs.release-tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$RELEASE_TAG" ]]; then
+            version=$(python -c 'import tomllib; print(tomllib.load(open("datus-tableau-plugin/pyproject.toml", "rb"))["project"]["version"])')
+            RELEASE_TAG="datus-tableau-plugin/v$version"
+          fi
+          python scripts/release_metadata.py "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "source-sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [[ "$RELEASE_TAG" == *-plugin/v* ]]; then
+            echo 'plugin=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build wheel and source distribution
+        env:
+          DISTRIBUTION: ${{ steps.metadata.outputs.distribution }}
+        run: uv build --package "$DISTRIBUTION" --out-dir dist --no-create-gitignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-base
+          path: dist/*
+          if-no-files-found: error
+
+  offline-bundles:
+    needs: prepare
+    if: needs.prepare.outputs.plugin == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: linux-x86_64
+          - runner: ubuntu-22.04-arm
+            target: linux-arm64
+          - runner: macos-15-intel
+            target: macos-x86_64
+          - runner: macos-15
+            target: macos-arm64
+          - runner: windows-2022
+            target: windows-x86_64
+          - runner: windows-11-arm
+            target: windows-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source-sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - name: Install bundle tooling
+        run: python -m pip install packaging
+      - name: Build local distributions for shared dependencies
+        run: uv build --all-packages --wheel --out-dir workspace-wheels --no-create-gitignore
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-base
+          path: dist
+      - name: Pack dependencies and verify offline installation
+        env:
+          DISTRIBUTION: ${{ needs.prepare.outputs.distribution }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          python scripts/release_bundle.py --distribution "$DISTRIBUTION" --version "$VERSION" \
+            --main-dir dist --find-links workspace-wheels --output-dir bundles --target "$TARGET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.target }}
+          path: bundles/*.zip
+          if-no-files-found: error

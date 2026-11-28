@@ -20,45 +20,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
+    uses: ./.github/workflows/release-build.yml
+    with:
+      release-tag: ${{ inputs.tag || github.ref_name }}
+
+  publish:
+    needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-      - uses: astral-sh/setup-uv@v6
-
-      - name: Check out the exact release tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Reject refs and shell metacharacters before using the input in git.
-          [[ "$RELEASE_TAG" =~ ^datus-[a-z0-9-]+/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          git fetch origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
-          git checkout --detach "refs/tags/$RELEASE_TAG"
-
-      - name: Validate distribution and version
-        id: metadata
-        run: python scripts/release_metadata.py "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-
-      - name: Build wheel and source distribution
+          ref: ${{ needs.build.outputs.source-sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-base
+          path: dist
+      - uses: actions/download-artifact@v4
+        if: endsWith(needs.build.outputs.distribution, '-plugin')
+        with:
+          pattern: bundle-*
+          merge-multiple: true
+          path: dist
+      - name: Require all six platform bundles
+        if: endsWith(needs.build.outputs.distribution, '-plugin')
         env:
-          DISTRIBUTION: ${{ steps.metadata.outputs.distribution }}
-        run: uv build --package "$DISTRIBUTION" --out-dir dist --no-create-gitignore
-
+          DISTRIBUTION: ${{ needs.build.outputs.distribution }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          for target in linux-x86_64 linux-arm64 macos-x86_64 macos-arm64 windows-x86_64 windows-arm64; do
+            test -s "dist/$DISTRIBUTION-$VERSION-cp312-$target.zip"
+          done
       - name: Generate checksums
         working-directory: dist
-        run: sha256sum *.whl *.tar.gz > SHA256SUMS
+        run: sha256sum -- * > SHA256SUMS
 
       - name: Save packages to dists branch
         env:
-          DISTRIBUTION: ${{ steps.metadata.outputs.distribution }}
-          VERSION: ${{ steps.metadata.outputs.version }}
+          DISTRIBUTION: ${{ needs.build.outputs.distribution }}
+          VERSION: ${{ needs.build.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -76,7 +80,9 @@ jobs:
           if [[ -d "$destination" ]]; then
             test "$(cat "$destination/SOURCE_COMMIT")" = "$source_sha"
             (cd "$destination" && sha256sum --check SHA256SUMS)
-            cp "$destination/"*.whl "$destination/"*.tar.gz "$destination/SHA256SUMS" dist/
+            rm -f dist/*
+            cp "$destination/"* dist/
+            rm dist/SOURCE_COMMIT
           else
             mkdir -p "$destination"
             cp dist/* "$destination/"

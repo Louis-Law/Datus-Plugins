@@ -368,6 +368,10 @@ bindings, so a profile-level serving datasource had no consumer. Profiles that
 relied on an omitted `site_content_url` meaning the default site must now set
 `site_content_url: ""` explicitly.
 
+Version 0.1.8 adds CPython 3.12 offline release bundles for x86_64 and ARM64 on
+Linux, macOS, and Windows. Each bundle includes dependencies and is verified by
+an offline installation on its native platform before publication.
+
 Version 0.1.7 renames `auth_type` to `auth_mode` with the values `token`
 (Personal Access Token) and `login` (username/password), matching the Superset
 plugin, and makes it required. Existing profiles must replace `auth_type: pat`

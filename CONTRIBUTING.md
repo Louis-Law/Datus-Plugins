@@ -201,6 +201,12 @@ builds a wheel and source distribution with `uv build`, and publishes them with
 <distribution>/<version>/
   <distribution_with_underscores>-<version>-py3-none-any.whl
   <distribution_with_underscores>-<version>.tar.gz
+  <distribution>-<version>-cp312-linux-x86_64.zip
+  <distribution>-<version>-cp312-linux-arm64.zip
+  <distribution>-<version>-cp312-macos-x86_64.zip
+  <distribution>-<version>-cp312-macos-arm64.zip
+  <distribution>-<version>-cp312-windows-x86_64.zip
+  <distribution>-<version>-cp312-windows-arm64.zip
   SHA256SUMS
   SOURCE_COMMIT
 ```
@@ -219,10 +225,32 @@ packages for Release uploads. A source change requires a new version and tag.
 The workflow uses `GITHUB_TOKEN` with `contents: write`; repository rules must
 allow it to push to `dists` and create releases. It does not publish to PyPI.
 
+Plugin releases additionally include six **offline ZIP bundles**, covering
+x86_64 and ARM64 on Linux, macOS, and Windows. These use the Datus bundle v1
+format with the plugin wheel, all transitive dependency wheels, and per-wheel
+SHA256 hashes. Each bundle is built on its native OS/architecture and installed
+in a fresh virtual environment using `pip --no-index` before publication. All
+six jobs must pass before any release is published. PR CI exercises this same
+pipeline with Tableau.
+
+The offline bundles target **CPython 3.12**. Their manifest records the native
+platform and Python compatibility; choose the matching bundle, then install:
+
+```bash
+datus plugin install zip:./datus-tableau-plugin-0.1.8-cp312-macos-arm64.zip
+```
+
+Linux bundles are built on Ubuntu 22.04 (glibc 2.35); macOS bundles on macOS 15;
+Windows bundles on Windows Server 2022 (x86_64) and Windows 11 (ARM64). These
+are the validated build baselines, not promises of compatibility with older
+systems. Other Python versions can use the universal wheel and resolve their
+dependencies online. Native dependency wheel availability is required; missing
+wheels fail publication instead of silently producing incomplete bundles.
+
 Shared distributions (`datus-aws-common`, `datus-gcp-common`, and
-`datus-azure-common`) use the same process. Wheels do not bundle dependencies;
-publish the shared packages separately and make them available when installing
-dependent plugins.
+`datus-azure-common`) publish wheels and source archives without plugin ZIPs.
+Plugin bundles resolve shared dependencies from the same source commit's local
+workspace wheels, so they do not require the shared libraries to exist on PyPI.
 
 ### Versioning & maturity
 
