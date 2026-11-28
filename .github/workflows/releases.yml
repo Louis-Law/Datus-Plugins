@@ -1,0 +1,99 @@
+name: Releases
+
+on:
+  push:
+    tags:
+      - 'datus-*/v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag, e.g. datus-airflow-plugin/v0.4.1'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+# Serialize writes to the shared dists branch, including different plugins.
+concurrency:
+  group: plugin-releases-dists
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Check out the exact release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Reject refs and shell metacharacters before using the input in git.
+          [[ "$RELEASE_TAG" =~ ^datus-[a-z0-9-]+/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          git checkout --detach "refs/tags/$RELEASE_TAG"
+
+      - name: Validate distribution and version
+        id: metadata
+        run: python scripts/release_metadata.py "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Build wheel and source distribution
+        env:
+          DISTRIBUTION: ${{ steps.metadata.outputs.distribution }}
+        run: uv build --package "$DISTRIBUTION" --out-dir dist --no-create-gitignore
+
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum *.whl *.tar.gz > SHA256SUMS
+
+      - name: Save packages to dists branch
+        env:
+          DISTRIBUTION: ${{ steps.metadata.outputs.distribution }}
+          VERSION: ${{ steps.metadata.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_sha=$(git rev-parse HEAD)
+          remote_branch=$(git ls-remote --heads origin refs/heads/dists)
+          if [[ -n "$remote_branch" ]]; then
+            git fetch origin refs/heads/dists:refs/remotes/origin/dists
+            git worktree add "$RUNNER_TEMP/dists" -b dists refs/remotes/origin/dists
+          else
+            git worktree add --detach "$RUNNER_TEMP/dists"
+            git -C "$RUNNER_TEMP/dists" switch --orphan dists
+          fi
+          destination="$RUNNER_TEMP/dists/$DISTRIBUTION/$VERSION"
+          # Published versions are immutable; reruns reuse the stored artifacts.
+          if [[ -d "$destination" ]]; then
+            test "$(cat "$destination/SOURCE_COMMIT")" = "$source_sha"
+            (cd "$destination" && sha256sum --check SHA256SUMS)
+            cp "$destination/"*.whl "$destination/"*.tar.gz "$destination/SHA256SUMS" dist/
+          else
+            mkdir -p "$destination"
+            cp dist/* "$destination/"
+            printf '%s\n' "$source_sha" > "$destination/SOURCE_COMMIT"
+            git -C "$RUNNER_TEMP/dists" config user.name 'github-actions[bot]'
+            git -C "$RUNNER_TEMP/dists" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git -C "$RUNNER_TEMP/dists" add "$DISTRIBUTION/$VERSION"
+            git -C "$RUNNER_TEMP/dists" commit -m "Release $RELEASE_TAG"
+            git -C "$RUNNER_TEMP/dists" push origin HEAD:refs/heads/dists
+          fi
+
+      - name: Create GitHub Release and upload packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* --verify-tag --title "$RELEASE_TAG" --generate-notes --latest=false
+          fi
