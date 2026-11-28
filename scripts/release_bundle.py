@@ -26,6 +26,18 @@ def native_target() -> str:
     return f'{system}-{architecture}'
 
 
+def local_constraints(links: Path, main_wheel: Path, output: Path) -> Path:
+    """Prefer the exact workspace commit over potentially newer PyPI packages."""
+    main_name = parse_wheel_filename(main_wheel.name)[0]
+    requirements = []
+    for wheel in sorted(links.glob('*.whl')):
+        name = parse_wheel_filename(wheel.name)[0]
+        if name != main_name:
+            requirements.append(f'{name} @ {wheel.resolve().as_uri()}\n')
+    output.write_text(''.join(requirements))
+    return output
+
+
 def wheel_metadata(wheel: Path) -> dict:
     with zipfile.ZipFile(wheel) as archive:
         metadata_path = next(name for name in archive.namelist() if name.endswith('.dist-info/METADATA'))
@@ -139,9 +151,11 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix='datus-release-bundle-') as temporary:
         directory = Path(temporary)
         wheels = directory / 'wheels'
+        constraints = local_constraints(args.find_links, matches[0], directory / 'constraints.txt')
         subprocess.run([
             sys.executable, '-m', 'pip', '--isolated', 'download', '--only-binary=:all:',
-            '--find-links', str(args.find_links.resolve()), '--dest', str(wheels), str(matches[0]),
+            '--find-links', str(args.find_links.resolve()), '--constraint', str(constraints),
+            '--dest', str(wheels), str(matches[0]),
         ], check=True)
         bundle = write_bundle(matches[0], wheels, args.output_dir.resolve(), args.target)
         verify_offline(bundle, directory)

@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.release_bundle import native_target, verify_offline, wheel_metadata, write_bundle
+from scripts.release_bundle import local_constraints, native_target, verify_offline, wheel_metadata, write_bundle
 
 
 class ReleaseBundleTests(unittest.TestCase):
@@ -54,6 +54,12 @@ class ReleaseBundleTests(unittest.TestCase):
                 self.assertEqual(native_target(), 'windows-x86_64')
             with patch('scripts.release_bundle.platform.machine', return_value='ARM64'):
                 self.assertEqual(native_target(), 'windows-arm64')
+
+    def test_workspace_constraints_pin_local_dependencies_but_not_main_wheel(self):
+        dependency = self.wheels / 'datus_aws_common-0.1.1-py3-none-any.whl'
+        dependency.write_bytes(b'fixture')
+        constraints = local_constraints(self.wheels, self.main, self.root / 'constraints.txt')
+        self.assertEqual(constraints.read_text(), f'datus-aws-common @ {dependency.resolve().as_uri()}\n')
 
     def test_missing_plugin_manifest_is_rejected(self):
         with zipfile.ZipFile(self.main) as original:
